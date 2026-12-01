@@ -20731,7 +20731,6 @@ async function renderRecordsBlue(root) {
       <div style="display:flex;gap:6px;margin-bottom:2px">
         <input id="recSearchBlue" class="input-field" type="text" placeholder="매장명으로 검색" style="flex:1;margin:0;width:auto"/>
         <button onclick="fetchRecordsBlue()" style="flex-shrink:0;padding:12px 20px;background:var(--amber);color:white;border:none;border-radius:var(--radius);font-size:15px;font-weight:700;cursor:pointer;white-space:nowrap">검색</button>
-        <button onclick="refreshRecordsBlue()" aria-label="새로고침" style="flex-shrink:0;min-width:44px;padding:12px 0;background:#fff;color:var(--amber);border:1.5px solid var(--amber);border-radius:var(--radius);font-size:15px;font-weight:700;cursor:pointer">🔄</button>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 2px">
         <button id="rgf_all" onclick="setRecBlueFilter('')" style="padding:5px 12px;font-size:12px;border-radius:20px;border:1.5px solid var(--amber);background:var(--amber);color:white;cursor:pointer;font-weight:600">전체</button>
@@ -20746,6 +20745,15 @@ async function renderRecordsBlue(root) {
   fetchRecordsBlue();
 }
 
+// 건수 줄: 좌측 건수 + 조회 기준 시각, 우측 새로고침 글자 버튼(터치 영역 44px 이상)
+function blueCountBarHtml(countText) {
+  const ts = _cache.recordsBlue && _cache.recordsBlue.ts;
+  const asOf = ts ? new Date(ts * 1000).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false }) : "";
+  return `<div class="store-count" style="padding:4px 2px;display:flex;align-items:center;gap:8px">
+    <span>${countText}${asOf ? ` <span style="font-size:11px;color:#718096">· ${asOf} 기준</span>` : ""}</span>
+    <button onclick="refreshRecordsBlue()" style="margin-left:auto;min-height:44px;padding:0 14px;background:#fff;color:#2D3748;border:1.5px solid #CBD5E0;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap">🔄 새로고침</button>
+  </div>`;
+}
 // 다른 사용자의 최신 점검·승인 내용을 즉시 반영하려면 새로고침(캐시 무시 후 재조회)
 function refreshRecordsBlue() {
   cacheInvalidate("recordsBlue");
@@ -20811,8 +20819,8 @@ async function fetchRecordsBlue() {
       if (keyword) notInspected = notInspected.filter(s => s.name && s.name.toLowerCase().includes(String(keyword).toLowerCase()));
       notInspected.sort((a,b) => a.name.localeCompare(b.name));
 
-      if (notInspected.length === 0) { recList.innerHTML = `<p class="error-text">미점검 매장이 없습니다.</p>`; return; }
-      let html = `<div class="store-count" style="padding:8px 2px">${notInspected.length}개 매장</div><div class="search-list">`;
+      if (notInspected.length === 0) { recList.innerHTML = blueCountBarHtml("0개 매장") + `<p class="error-text">미점검 매장이 없습니다.</p>`; return; }
+      let html = blueCountBarHtml(`${notInspected.length}개 매장`) + `<div class="search-list">`;
       notInspected.forEach(s => {
         html += `<div class="search-item" onclick="startInspectionForStoreBlue('${s.code}','${escapeHtml(s.name)}','${escapeHtml(s.team||"")}')">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
@@ -20828,8 +20836,8 @@ async function fetchRecordsBlue() {
 
     if (filter) records = records.filter(r => blueStatus(r) === filter);
 
-    if (records.length === 0) { recList.innerHTML = `<p class="error-text">검색 결과가 없습니다.</p>`; return; }
-    let html = `<div class="store-count" style="padding:8px 2px">${records.length}건</div><div class="search-list">`;
+    if (records.length === 0) { recList.innerHTML = blueCountBarHtml("0건") + `<p class="error-text">검색 결과가 없습니다.</p>`; return; }
+    let html = blueCountBarHtml(`${records.length}건`) + `<div class="search-list">`;
     records.forEach(r => {
       const dt = r.createdAt ? new Date(r.createdAt.seconds*1000).toLocaleString("ko-KR") : "-";
       const status = blueStatus(r);
