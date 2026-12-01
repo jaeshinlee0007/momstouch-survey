@@ -2669,7 +2669,7 @@ async function hubLoadBadges() {
   const counts = {};
   await Promise.all(cats.map(async c => {
     try {
-      let recs = cacheGet(c.cache);
+      let recs = c.key === "blue" ? await blueLoadRecords() : cacheGet(c.cache);
       if (!recs) {
         const snap = await getDocs(query(collection(db, c.col), orderBy("createdAt", "desc")));
         recs = []; snap.forEach(d => recs.push({ id: d.id, ...d.data() }));
@@ -14212,6 +14212,52 @@ async function loadBlueEnabled() {
   _blueEnabledLoaded = true;
 }
 
+// ── 블루아카이브 점검 목록 조회/캐시 (읽기량 절감) ──
+// AC·팀장은 소속 팀(storeTeam) 문서만 조회, 그룹장·관리자는 전체 조회. 팀 조회가 불가하면 전체 조회로 대체.
+// where(in) 단독 쿼리라 복합 인덱스가 필요 없으며, 정렬은 화면에서 처리한다.
+// 캐시에는 조회 범위(역할·이름)를 함께 기록해, 다른 계정으로 바뀐 경우 재조회한다.
+function blueCacheValid() {
+  const c = _cache.recordsBlue;
+  return !!(c && c.data && c.scope === _authRole + "|" + _authName);
+}
+function blueCacheAgeSec() {
+  const c = _cache.recordsBlue;
+  return (c && c.data) ? (Date.now() / 1000 - c.ts) : Infinity;
+}
+async function blueLoadRecords(maxAgeSec) {
+  const cached = cacheGet("recordsBlue");
+  if (cached && blueCacheValid() && (maxAgeSec == null || blueCacheAgeSec() <= maxAgeSec)) return cached;
+  const col = collection(db, "surveys_blueArchive");
+  let snap = null;
+  if (_authRole === "sv" || _authRole === "tl") {
+    try {
+      const stores = window._activeStores?.length ? window._activeStores : await getActiveStoreData();
+      const mine = _authRole === "sv" ? blueTeamStores(stores, _authName) : stores.filter(s => s.tl === _authName || s.sv === _authName);
+      const teams = [...new Set(mine.map(s => s.team).filter(Boolean))].slice(0, 10);
+      if (teams.length) snap = await getDocs(query(col, where("storeTeam", "in", teams)));
+    } catch (e) { snap = null; }
+  }
+  if (!snap) snap = await getDocs(query(col, orderBy("createdAt", "desc")));
+  const records = [];
+  snap.forEach(d => records.push({ id: d.id, ...d.data() }));
+  records.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  cacheSet("recordsBlue", records);
+  _cache.recordsBlue.scope = _authRole + "|" + _authName;
+  return records;
+}
+// 제출·승인·반려 후 전체 재조회 대신 해당 문서 1건만 다시 읽어 캐시(만료 시각은 유지)에 반영
+async function blueCachePatch(docId) {
+  try {
+    const c = _cache.recordsBlue;
+    if (!c || !c.data) return;
+    const snap = await getDoc(doc(db, "surveys_blueArchive", docId));
+    if (!snap.exists()) { cacheInvalidate("recordsBlue"); return; }
+    const rec = { id: snap.id, ...snap.data() };
+    const i = c.data.findIndex(r => r.id === docId);
+    if (i >= 0) c.data[i] = rec; else c.data.unshift(rec);
+  } catch (e) { cacheInvalidate("recordsBlue"); }
+}
+
 function renderHomeBlue(root) {
   if (!_blueEnabled) {
     alert("현재 블루아카이브 체크리스트 기능이 비활성화되어 있습니다.");
@@ -14257,13 +14303,7 @@ async function loadBlueApprovalBadge() {
   if (!badgeEl) return;
   try {
     await _refreshTransferAndClosedMaps();
-    let records = cacheGet("recordsBlue");
-    if (!records) {
-      const snap = await getDocs(query(collection(db,"surveys_blueArchive"), orderBy("createdAt","desc")));
-      records = [];
-      snap.forEach(d => records.push({id:d.id, ...d.data()}));
-      cacheSet("recordsBlue", records);
-    }
+    const records = await blueLoadRecords();
     const _codeMap = window._oldToCurrentCodeMap || new Map();
     const latestByStore = new Map();
     records.forEach(r => {
@@ -14518,11 +14558,11 @@ async function submitFormBlue() {
     if (S.role === "sv" && !payload.needsFollowup) {
       payload.tlApproved = false;
     }
-    await addDoc(collection(db, "surveys_blueArchive"), payload);
+    const _newRef = await addDoc(collection(db, "surveys_blueArchive"), payload);
 
     sessionClear();
     cacheInvalidate("dashboardBlue");
-    cacheInvalidate("recordsBlue");
+    await blueCachePatch(_newRef.id);
     S.history = [];
     alert("✅ 점검이 제출되었습니다.");
     go("homeBlue");
@@ -20691,6 +20731,7 @@ async function renderRecordsBlue(root) {
       <div style="display:flex;gap:6px;margin-bottom:2px">
         <input id="recSearchBlue" class="input-field" type="text" placeholder="매장명으로 검색" style="flex:1;margin:0;width:auto"/>
         <button onclick="fetchRecordsBlue()" style="flex-shrink:0;padding:12px 20px;background:var(--amber);color:white;border:none;border-radius:var(--radius);font-size:15px;font-weight:700;cursor:pointer;white-space:nowrap">검색</button>
+        <button onclick="refreshRecordsBlue()" aria-label="새로고침" style="flex-shrink:0;min-width:44px;padding:12px 0;background:#fff;color:var(--amber);border:1.5px solid var(--amber);border-radius:var(--radius);font-size:15px;font-weight:700;cursor:pointer">🔄</button>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 2px">
         <button id="rgf_all" onclick="setRecBlueFilter('')" style="padding:5px 12px;font-size:12px;border-radius:20px;border:1.5px solid var(--amber);background:var(--amber);color:white;cursor:pointer;font-weight:600">전체</button>
@@ -20705,6 +20746,12 @@ async function renderRecordsBlue(root) {
   fetchRecordsBlue();
 }
 
+// 다른 사용자의 최신 점검·승인 내용을 즉시 반영하려면 새로고침(캐시 무시 후 재조회)
+function refreshRecordsBlue() {
+  cacheInvalidate("recordsBlue");
+  fetchRecordsBlue();
+}
+
 async function fetchRecordsBlue() {
   if (!_blueEnabled) return;
   await _refreshTransferAndClosedMaps(); // 양도양수 맵 로딩 보장 (latestByStore가 참조함)
@@ -20714,13 +20761,7 @@ async function fetchRecordsBlue() {
   if (!recList) return;
   recList.innerHTML = `<p class="loading-text">불러오는 중...</p>`;
   try {
-    let records = cacheGet("recordsBlue");
-    if (!records) {
-      const snap = await getDocs(query(collection(db,"surveys_blueArchive"), orderBy("createdAt","desc")));
-      records = [];
-      snap.forEach(d => records.push({id:d.id, ...d.data()}));
-      cacheSet("recordsBlue", records);
-    }
+    let records = await blueLoadRecords();
     window._recordsBlueAll = records;
 
     if (_authRole === "sv" && _authName) {
@@ -20844,13 +20885,8 @@ async function renderApprovalBlue(root) {
     <div style="padding:8px 16px 0;font-size:12px;color:#718096">${scopeDesc} 기준</div>
     <div id="approvalListBlue" style="padding:12px 16px">불러오는 중...</div>`;
   try {
-    let records = cacheGet("recordsBlue");
-    if (!records) {
-      const snap = await getDocs(query(collection(db,"surveys_blueArchive"), orderBy("createdAt","desc")));
-      records = [];
-      snap.forEach(d => records.push({id:d.id, ...d.data()}));
-      cacheSet("recordsBlue", records);
-    }
+    // 승인대기는 최신 데이터가 중요하므로 2분 이내 캐시만 사용(승인·반려 직후에는 캐시에 바로 반영됨)
+    const records = await blueLoadRecords(120);
     // 양도양수로 코드가 바뀐 매장은 구코드 이력도 현재코드 기준으로 합침 (_oldToCurrentCodeMap 참조)
     const _codeMap = window._oldToCurrentCodeMap || new Map();
     const latestByStore = new Map();
@@ -20970,7 +21006,7 @@ async function approveBlueRecord(docId) {
     if (comment) payload.tlComment = comment;
     await updateDoc(doc(db, "surveys_blueArchive", docId), payload);
     cacheInvalidate("dashboardBlue");
-    cacheInvalidate("recordsBlue");
+    await blueCachePatch(docId);
     const r = window._recordDetailBlue;
     if (r && r.id === docId) { r.tlApproved = true; if (comment) r.tlComment = comment; }
     alert("✅ 승인 처리되었습니다.");
@@ -20988,7 +21024,7 @@ async function rejectBlueRecord(docId) {
     if (comment) payload.tlComment = comment;
     await updateDoc(doc(db, "surveys_blueArchive", docId), payload);
     cacheInvalidate("dashboardBlue");
-    cacheInvalidate("recordsBlue");
+    await blueCachePatch(docId);
     const r = window._recordDetailBlue;
     if (r && r.id === docId) { r.tlRejected = true; if (comment) r.tlComment = comment; }
     alert("🚫 반려 처리되었습니다.");
@@ -21020,13 +21056,8 @@ async function renderDashboardBlue(root) {
     </div>
     <div style="padding:20px;text-align:center;color:#718096">데이터 불러오는 중...</div>`;
   try {
-    let records = cacheGet("dashboardBlue");
-    if (!records) {
-      const snap = await getDocs(query(collection(db,"surveys_blueArchive"), orderBy("createdAt","desc")));
-      records = [];
-      snap.forEach(d => records.push({id:d.id, ...d.data()}));
-      cacheSet("dashboardBlue", records);
-    }
+    // 점검내역·승인대기와 같은 조회/캐시 사용 (팀장=소속 팀, 그룹장·관리자=전체). 제출·승인 후에는 해당 건만 캐시에 반영됨
+    const records = await blueLoadRecords();
     const activeStores = await getActiveStoreData();
 
     // store_master의 s.blueEligible 필드 기준 (STORE INFO O열 블루아카이브)
@@ -25595,7 +25626,7 @@ Object.assign(window, {
   setJjkAnswer, handleJjkImage, removeJjkImage, updateJjkQMemo, updateJjkMemo, submitFormJjk, downloadExcelJjk,
   fetchRecordsJjk, setRecJjkFilter, viewRecordJjk, setDashJjkFilter, viewStoreHistoryJjk, approveJjkRecord, rejectJjkRecord, searchDashJjk, startInspectionForStoreJjk,
   startRoastInspection, goAdminRoast, toggleRoastEnabled,
-  goUsageAdmin, usageLoad,
+  goUsageAdmin, usageLoad, refreshRecordsBlue,
   startBlueInspection, goAdminBlue, toggleBlueEnabled,
   setBlueAnswer, handleBlueImage, removeBlueImage, updateBlueQMemo, updateBlueMemo, submitFormBlue, downloadExcelBlue,
   fetchRecordsBlue, setRecBlueFilter, viewRecordBlue, setDashBlueFilter, viewStoreHistoryBlue, approveBlueRecord, rejectBlueRecord, searchDashBlue, startInspectionForStoreBlue,
