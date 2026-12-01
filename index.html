@@ -13,9 +13,9 @@
 
 <script type="module">
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, initializeFirestore, memoryLocalCache, terminate, collection, addDoc, getDocs, getDoc, query, where, orderBy, updateDoc, deleteDoc, setDoc, doc, arrayUnion, writeBatch, deleteField, limit, startAfter, documentId } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, initializeFirestore, memoryLocalCache, terminate, collection, addDoc as _fsAddDoc, getDocs as _fsGetDocs, getDoc as _fsGetDoc, query, where, orderBy, updateDoc as _fsUpdateDoc, deleteDoc as _fsDeleteDoc, setDoc as _fsSetDoc, doc, arrayUnion, writeBatch as _fsWriteBatch, deleteField, limit, startAfter, documentId } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, updatePassword, reauthenticateWithCredential, EmailAuthProvider } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import { getStorage, ref as storageRef, uploadBytes, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js";
+import { getStorage, ref as storageRef, uploadBytes as uploadBytes_, getDownloadURL, deleteObject } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js";
 
 // Firebase 설정 (도메인 제한 적용 권장 - Google Cloud Console)
 const firebaseConfig = {
@@ -31,6 +31,77 @@ const app  = initializeApp(firebaseConfig);
 const db   = initializeFirestore(app, { localCache: memoryLocalCache() });
 const auth = getAuth(app);
 const storage = getStorage(app);
+
+// ── 사용량 계측 래퍼 (읽기/쓰기/업로드 집계) ────────────────────────
+// Firestore·Storage 호출을 한 곳에서 감싸 컬렉션·화면·시간대별 호출 수/문서 수/소요시간을 집계한다.
+// 기존 동작은 바꾸지 않으며(결과·예외 그대로 전달), 기록 실패는 무시한다. 점검 내용은 수집하지 않는다.
+const _US = { rows: new Map(), dirty: false, sid: Math.random().toString(36).slice(2, 10), startedAt: Date.now(), lastFlush: 0 };
+const _usHour = () => { const d = new Date(Date.now() + 9 * 3600e3); return d.getUTCHours(); };
+const _usDay = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+function _usCol(x) {
+  try {
+    if (!x) return "?";
+    if (typeof x.path === "string") return x.path.split("/")[0] || "?";
+    const seg = x._query?.path?.segments;
+    if (seg && seg.length) return seg[0];
+    const cs = x._query?.path?.canonicalString?.();
+    if (cs) return String(cs).split("/")[0];
+  } catch(e) {}
+  return "?";
+}
+function _usRec(op, col, docs, ms) {
+  try {
+    if (col === "usage_logs") return;
+    const scr = (typeof S !== "undefined" && S && S.screen) ? S.screen : "-";
+    const k = op + "|" + col + "|" + scr + "|" + _usHour();
+    let r = _US.rows.get(k);
+    if (!r) { r = { h: _usHour(), o: op, c: col, s: scr, n: 0, d: 0, t: 0, m: 0 }; _US.rows.set(k, r); }
+    r.n++; r.d += docs; r.t += Math.round(ms); if (ms > r.m) r.m = Math.round(ms);
+    _US.dirty = true;
+  } catch(e) {}
+}
+async function _usTime(op, col, fn, docsOf) {
+  const t0 = performance.now();
+  const res = await fn();
+  let d = 1; try { d = docsOf ? docsOf(res) : 1; } catch(e) {}
+  _usRec(op, col, d, performance.now() - t0);
+  return res;
+}
+const getDocs = (q) => _usTime("getDocs", _usCol(q), () => _fsGetDocs(q), s => Math.max(1, s.size));
+const getDoc = (r) => _usTime("getDoc", _usCol(r), () => _fsGetDoc(r), () => 1);
+const addDoc = (c, d) => _usTime("addDoc", _usCol(c), () => _fsAddDoc(c, d), () => 1);
+const setDoc = (r, d, o) => _usTime("setDoc", _usCol(r), () => (o === undefined ? _fsSetDoc(r, d) : _fsSetDoc(r, d, o)), () => 1);
+const updateDoc = (r, ...a) => _usTime("updateDoc", _usCol(r), () => _fsUpdateDoc(r, ...a), () => 1);
+const deleteDoc = (r) => _usTime("deleteDoc", _usCol(r), () => _fsDeleteDoc(r), () => 1);
+const uploadBytes = (r, b, m) => _usTime("upload", "storage", () => uploadBytes_(r, b, m), () => 1);
+function writeBatch(d) {
+  const b = _fsWriteBatch(d); let n = 0; const cols = new Map();
+  const note = (ref) => { n++; const c = _usCol(ref); cols.set(c, (cols.get(c) || 0) + 1); };
+  const wrap = (name) => { const f = b[name].bind(b); b[name] = (ref, ...a) => { note(ref); return f(ref, ...a); }; };
+  ["set", "update", "delete"].forEach(wrap);
+  const commit = b.commit.bind(b);
+  b.commit = async () => { const t0 = performance.now(); const r = await commit(); const ms = performance.now() - t0; cols.forEach((cnt, c) => _usRec("batchWrite", c, cnt, ms)); return r; };
+  return b;
+}
+function _usSnapshot() {
+  return {
+    day: _usDay(), sid: _US.sid, ts: new Date(), name: (typeof _authName !== "undefined" ? _authName : "") || "", role: (typeof _authRole !== "undefined" ? _authRole : "") || "",
+    net: (navigator.connection && navigator.connection.effectiveType) || "", mobile: /Mobi|Android|iPhone/i.test(navigator.userAgent) ? 1 : 0,
+    upSec: Math.round((Date.now() - _US.startedAt) / 1000), rows: [..._US.rows.values()].slice(0, 400),
+  };
+}
+async function usageFlush(force) {
+  try {
+    if (!_US.dirty || !_currentUser) return;
+    if (!force && Date.now() - _US.lastFlush < 4 * 60 * 1000) return;
+    _US.lastFlush = Date.now(); _US.dirty = false;
+    await _fsSetDoc(doc(db, "usage_logs", _usDay() + "_" + _US.sid), _usSnapshot());
+  } catch(e) { /* 계측 실패는 무시 */ }
+}
+setInterval(() => { usageFlush(false); }, 5 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") usageFlush(true); });
+window.addEventListener("pagehide", () => { usageFlush(true); });
+
 
 // 앱 종료 시 Firestore 연결 명시적 해제
 window.addEventListener("beforeunload", () => {
@@ -683,7 +754,7 @@ function render() {
   root.innerHTML = ""; window.scrollTo(0,0);
   const scr = S.screen;
   // 미로그인 상태에서 보호 화면 접근 시 로그인으로 리디렉션
-  const protectedScreens = ["topHub","preorder","preorderItems","hub","home","homeNP","homeSpacool","homeGbchicken","homeNashville","homeGk","homeGkpre","homeBeefRenewal","homeChuseok","homeGrilledBulgogi","homeReport","reportStoreSel","reportTeam","reportDetail","inspType","role","storeSel","info","form","compare","records","dashboard","changePw","photoSetting","followupNeeded","dashboardNP","npComingSoon","recordsNP","recordDetailNP","storeHistoryNP","approvalNP","dashboardSpacool","recordsSpacool","recordDetailSpacool","storeHistorySpacool","approvalSpacool","dashboardGbchicken","recordsGbchicken","recordDetailGbchicken","storeHistoryGbchicken","approvalGbchicken","dashboardNashville","recordsNashville","recordDetailNashville","storeHistoryNashville","approvalNashville","dashboardGk","recordsGk","recordDetailGk","storeHistoryGk","approvalGk","dashboardGkpre","recordsGkpre","recordDetailGkpre","storeHistoryGkpre","approvalGkpre","dashboardBeefRenewal","recordsBeefRenewal","recordDetailBeefRenewal","storeHistoryBeefRenewal","approvalBeefRenewal","dashboardChuseok","recordsChuseok","recordDetailChuseok","storeHistoryChuseok","approvalChuseok","dashboardGrilledBulgogi","recordsGrilledBulgogi","recordDetailGrilledBulgogi","storeHistoryGrilledBulgogi","approvalGrilledBulgogi","homeRehitham","dashboardRehitham","recordsRehitham","recordDetailRehitham","storeHistoryRehitham","approvalRehitham","mobileDash","homeHdj2","dashboardHdj2","recordsHdj2","recordDetailHdj2","storeHistoryHdj2","approvalHdj2","homeJjk","dashboardJjk","recordsJjk","recordDetailJjk","storeHistoryJjk","approvalJjk","homeRoast","dashboardRoast","recordsRoast","recordDetailRoast","storeHistoryRoast","approvalRoast","homeBlue","dashboardBlue","recordsBlue","recordDetailBlue","storeHistoryBlue","approvalBlue","review","reviewStore","reviewDetail","reviewAdmin","homeJjkdp","dashboardJjkdp","recordsJjkdp","recordDetailJjkdp","storeHistoryJjkdp","approvalJjkdp"];
+  const protectedScreens = ["topHub","preorder","preorderItems","hub","home","homeNP","homeSpacool","homeGbchicken","homeNashville","homeGk","homeGkpre","homeBeefRenewal","homeChuseok","homeGrilledBulgogi","homeReport","reportStoreSel","reportTeam","reportDetail","inspType","role","storeSel","info","form","compare","records","dashboard","changePw","photoSetting","followupNeeded","dashboardNP","npComingSoon","recordsNP","recordDetailNP","storeHistoryNP","approvalNP","dashboardSpacool","recordsSpacool","recordDetailSpacool","storeHistorySpacool","approvalSpacool","dashboardGbchicken","recordsGbchicken","recordDetailGbchicken","storeHistoryGbchicken","approvalGbchicken","dashboardNashville","recordsNashville","recordDetailNashville","storeHistoryNashville","approvalNashville","dashboardGk","recordsGk","recordDetailGk","storeHistoryGk","approvalGk","dashboardGkpre","recordsGkpre","recordDetailGkpre","storeHistoryGkpre","approvalGkpre","dashboardBeefRenewal","recordsBeefRenewal","recordDetailBeefRenewal","storeHistoryBeefRenewal","approvalBeefRenewal","dashboardChuseok","recordsChuseok","recordDetailChuseok","storeHistoryChuseok","approvalChuseok","dashboardGrilledBulgogi","recordsGrilledBulgogi","recordDetailGrilledBulgogi","storeHistoryGrilledBulgogi","approvalGrilledBulgogi","homeRehitham","dashboardRehitham","recordsRehitham","recordDetailRehitham","storeHistoryRehitham","approvalRehitham","mobileDash","usageAdmin","homeHdj2","dashboardHdj2","recordsHdj2","recordDetailHdj2","storeHistoryHdj2","approvalHdj2","homeJjk","dashboardJjk","recordsJjk","recordDetailJjk","storeHistoryJjk","approvalJjk","homeRoast","dashboardRoast","recordsRoast","recordDetailRoast","storeHistoryRoast","approvalRoast","homeBlue","dashboardBlue","recordsBlue","recordDetailBlue","storeHistoryBlue","approvalBlue","review","reviewStore","reviewDetail","reviewAdmin","homeJjkdp","dashboardJjkdp","recordsJjkdp","recordDetailJjkdp","storeHistoryJjkdp","approvalJjkdp"];
   if (!_currentUser && protectedScreens.includes(scr)) {
     renderLogin(root);
     return;
@@ -694,6 +765,7 @@ function render() {
   else if (scr==="homeReport") renderHomeReport(root);
   else if (scr==="reportTeam") renderReportTeam(root); // async
   else if (scr==="mobileDash") renderMobileDash(root); // async
+  else if (scr==="usageAdmin") renderUsageAdmin(root); // async
   else if (scr==="review")       renderReview(root);
   else if (scr==="reviewStore")  renderReviewStore(root);
   else if (scr==="reviewDetail") renderReviewDetail(root);
@@ -1447,6 +1519,82 @@ function _mfdBindToggle(btnId, areaId, kind) {
   };
   btn.addEventListener("click", toggle);
   btn.addEventListener("touchend", e => { e.preventDefault(); toggle(); });
+}
+
+// ── 관리자: 사용량 현황 (읽기/쓰기/업로드 계측 조회) ─────────────────
+let _usageDay = "";
+function goUsageAdmin() {
+  if (_authRole !== "admin") { alert("관리자만 조회할 수 있습니다."); return; }
+  _usageDay = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+  go("usageAdmin");
+}
+function renderUsageAdmin(root) {
+  if (_authRole !== "admin") { alert("관리자만 조회할 수 있습니다."); go("topHub"); return; }
+  root.innerHTML = `
+    <div class="page-header">
+      <button class="btn-back" onclick="goBack()">←</button>
+      <h2>사용량 현황</h2>
+    </div>
+    <div style="padding:0 16px 24px">
+      <div style="display:flex;gap:8px;align-items:center;margin:8px 0 12px">
+        <input id="usageDayInp" type="date" value="${_usageDay}" style="flex:1;min-height:44px;padding:0 10px;border:1px solid var(--border);border-radius:8px;font-size:14px">
+        <button class="btn-primary" onclick="usageLoad()" style="width:auto;padding:0 18px;min-height:44px">조회</button>
+      </div>
+      <div style="font-size:11px;color:#718096;margin-bottom:10px;line-height:1.5">앱 접속(세션)별로 5분마다 집계가 저장됩니다. 읽기·쓰기는 문서 수 기준이며 한국시간 기준 일자입니다. 조회 자체의 읽기는 집계에서 제외됩니다.</div>
+      <div id="usageBody"><p class="loading-text">조회 버튼을 눌러 주세요.</p></div>
+    </div>`;
+  usageLoad();
+}
+async function usageLoad() {
+  const body = document.getElementById("usageBody"); if (!body) return;
+  const inp = document.getElementById("usageDayInp"); if (inp && inp.value) _usageDay = inp.value;
+  body.innerHTML = `<p class="loading-text">불러오는 중...</p>`;
+  try {
+    const snap = await getDocs(query(collection(db, "usage_logs"), where("day", "==", _usageDay)));
+    const sessions = []; snap.forEach(d => sessions.push(d.data()));
+    if (!sessions.length) { body.innerHTML = `<p class="loading-text">${escapeHtml(_usageDay)} 기록이 없습니다.</p>`; return; }
+    const READ = new Set(["getDocs", "getDoc"]), WRITE = new Set(["addDoc", "setDoc", "updateDoc", "deleteDoc", "batchWrite"]);
+    const byCol = new Map(), byScr = new Map(), byHour = Array.from({ length: 24 }, () => 0), byUser = new Map(), nets = {};
+    let rd = 0, wr = 0, up = 0, mob = 0;
+    sessions.forEach(s => {
+      const uk = (s.name || "(미상)") + " · " + (s.role || "");
+      const u = byUser.get(uk) || { ses: 0, rd: 0, wr: 0 }; u.ses++; byUser.set(uk, u);
+      nets[s.net || "-"] = (nets[s.net || "-"] || 0) + 1; if (s.mobile) mob++;
+      (s.rows || []).forEach(r => {
+        const c = byCol.get(r.c) || { rn: 0, rd: 0, rt: 0, rm: 0, wn: 0, wd: 0, un: 0 }; byCol.set(r.c, c);
+        if (READ.has(r.o)) {
+          c.rn += r.n; c.rd += r.d; c.rt += r.t; if (r.m > c.rm) c.rm = r.m; rd += r.d; u.rd += r.d; byHour[r.h] += r.d;
+          const k = r.s + " | " + r.c; byScr.set(k, (byScr.get(k) || 0) + r.d);
+        } else if (WRITE.has(r.o)) { c.wn += r.n; c.wd += r.d; wr += r.d; u.wr += r.d; }
+        else if (r.o === "upload") { c.un += r.n; up += r.n; }
+      });
+    });
+    const f = n => Number(n).toLocaleString("ko-KR");
+    const th = "text-align:right;padding:6px 6px;font-size:11px;color:#4A5568;border-bottom:1px solid #E2E8F0";
+    const td = "text-align:right;padding:6px 6px;font-size:12px;border-bottom:1px solid #EDF2F7";
+    const tl = "text-align:left;padding:6px 6px;font-size:12px;border-bottom:1px solid #EDF2F7;word-break:break-all";
+    const cols = [...byCol.entries()].sort((a, b) => b[1].rd - a[1].rd);
+    const maxH = Math.max(1, ...byHour);
+    const hourHtml = byHour.map((v, h) => v ? `<div style="display:flex;align-items:center;gap:6px;font-size:11px;margin:2px 0"><span style="width:28px;color:#4A5568">${h}시</span><div style="height:12px;background:#3182CE;border-radius:3px;width:${Math.max(2, Math.round(v / maxH * 100))}%"></div><span style="color:#2D3748">${f(v)}</span></div>` : "").join("");
+    const scr = [...byScr.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15);
+    const users = [...byUser.entries()].sort((a, b) => b[1].rd - a[1].rd).slice(0, 10);
+    body.innerHTML = `
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+        ${[["읽기(문서)", f(rd)], ["쓰기(문서)", f(wr)], ["사진 업로드", f(up)], ["접속(세션)", f(sessions.length)], ["모바일 비율", Math.round(mob / sessions.length * 100) + "%"]].map(x => `<div style="flex:1 1 90px;background:#fff;border:1px solid var(--border);border-radius:10px;padding:10px"><div style="font-size:11px;color:#4A5568">${x[0]}</div><div style="font-size:17px;font-weight:800">${x[1]}</div></div>`).join("")}
+      </div>
+      <div style="font-size:13px;font-weight:800;margin:14px 0 6px">컬렉션별 (읽기 문서 수 순)</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;background:#fff"><tr><th style="${th};text-align:left">컬렉션</th><th style="${th}">읽기 호출</th><th style="${th}">읽기 문서</th><th style="${th}">평균 ms</th><th style="${th}">최대 ms</th><th style="${th}">쓰기 문서</th><th style="${th}">업로드</th></tr>
+      ${cols.map(([k, c]) => `<tr><td style="${tl}">${escapeHtml(k)}</td><td style="${td}">${f(c.rn)}</td><td style="${td};font-weight:700">${f(c.rd)}</td><td style="${td}">${c.rn ? f(Math.round(c.rt / c.rn)) : "-"}</td><td style="${td}">${f(c.rm)}</td><td style="${td}">${f(c.wd)}</td><td style="${td}">${f(c.un)}</td></tr>`).join("")}</table></div>
+      <div style="font-size:13px;font-weight:800;margin:16px 0 6px">시간대별 읽기 문서 수</div>${hourHtml}
+      <div style="font-size:13px;font-weight:800;margin:16px 0 6px">화면 | 컬렉션별 읽기 상위 15</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;background:#fff">${scr.map(([k, v]) => `<tr><td style="${tl}">${escapeHtml(k)}</td><td style="${td}">${f(v)}</td></tr>`).join("")}</table></div>
+      <div style="font-size:13px;font-weight:800;margin:16px 0 6px">사용자별 읽기 상위 10</div>
+      <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;background:#fff"><tr><th style="${th};text-align:left">사용자</th><th style="${th}">세션</th><th style="${th}">읽기</th><th style="${th}">쓰기</th></tr>${users.map(([k, u]) => `<tr><td style="${tl}">${escapeHtml(k)}</td><td style="${td}">${f(u.ses)}</td><td style="${td}">${f(u.rd)}</td><td style="${td}">${f(u.wr)}</td></tr>`).join("")}</table></div>
+      <div style="font-size:13px;font-weight:800;margin:16px 0 6px">네트워크 유형(세션 수)</div>
+      <div style="font-size:12px;color:#2D3748">${Object.entries(nets).map(([k, v]) => `${escapeHtml(k)}: ${f(v)}`).join(" · ")}</div>`;
+  } catch (e) {
+    body.innerHTML = `<p class="loading-text">조회 중 오류: ${escapeHtml(e.message || String(e))}</p>`;
+  }
 }
 
 async function renderMobileDash(root) {
@@ -5292,6 +5440,7 @@ async function renderPhotoSetting(root) {
         </details>`;
       })()}
 
+      <button class="btn-ghost" onclick="goUsageAdmin()" style="margin-top:8px">📊 사용량 현황 (읽기·쓰기 계측)</button>
       <button class="btn-primary" onclick="applyAdminSettings()" style="margin-top:8px">저장하기</button>
       <button class="btn-ghost" onclick="goBack()" style="margin-top:8px">취소</button>
     </div>`;
@@ -25446,6 +25595,7 @@ Object.assign(window, {
   setJjkAnswer, handleJjkImage, removeJjkImage, updateJjkQMemo, updateJjkMemo, submitFormJjk, downloadExcelJjk,
   fetchRecordsJjk, setRecJjkFilter, viewRecordJjk, setDashJjkFilter, viewStoreHistoryJjk, approveJjkRecord, rejectJjkRecord, searchDashJjk, startInspectionForStoreJjk,
   startRoastInspection, goAdminRoast, toggleRoastEnabled,
+  goUsageAdmin, usageLoad,
   startBlueInspection, goAdminBlue, toggleBlueEnabled,
   setBlueAnswer, handleBlueImage, removeBlueImage, updateBlueQMemo, updateBlueMemo, submitFormBlue, downloadExcelBlue,
   fetchRecordsBlue, setRecBlueFilter, viewRecordBlue, setDashBlueFilter, viewStoreHistoryBlue, approveBlueRecord, rejectBlueRecord, searchDashBlue, startInspectionForStoreBlue,
