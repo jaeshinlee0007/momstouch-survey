@@ -25186,13 +25186,14 @@ function poPaintMineParts() {
     const badge = !isDone ? `<span class="rv-chip" style="background:#FFFAF0;color:#7B341E;border:1px solid #F6AD55">${locked ? "임시저장 · 미반영" : "임시저장"}</span>`
       : chg ? `<span class="rv-chip" style="background:#FFFAF0;color:#7B341E;border:1px solid #F6AD55">변경됨 · 재접수 필요</span>`
       : `<span class="rv-chip" style="background:#E6FFFA;color:#285E61">접수 완료</span>`;
+    const badgeOwner = d.source === "owner" ? `<span class="rv-chip" style="background:#EBF8FF;color:#2B6CB0;margin-left:4px">점주 접수</span>` : "";
     const lines = isDone ? poSubLines(d) : poLines(d);
     const meta = t => `<div style="padding:6px 14px 0;font-size:11px;color:#5A6678">${t}</div>`;
     const who = d.subBy ? ` ${escapeHtml(d.subBy)}` : "";
     const sub = !isDone ? meta(`${escapeHtml(d.team || "")} · 입력 ${escapeHtml(d.updatedByName || "")} · ${poHmd(d.updatedAt)}`)
       : meta(`${escapeHtml(d.team || "")} · 접수${who} · ${poHmd(d.subAt)}`) + (chg ? meta(`마지막 수정 ${escapeHtml(d.updatedByName || "")} · ${poHmd(d.updatedAt)}`) + (!locked ? `<div style="padding:6px 14px 0;font-size:11px;color:#7B341E;line-height:1.5">발주에는 아래 <b>접수된 내용</b>이 반영됩니다. 이후 입력이 수정되어 재접수가 필요합니다.</div>` : "") : "");
     const btns = locked ? "" : `<div style="display:flex;gap:8px;padding:8px 14px 12px"><button class="po-btn o" style="height:44px;font-size:13px" onclick="poEditStore('${c}')">${isDone ? "수정" : "수정 · 발주접수하러 가기"}</button><button class="po-btn o" style="height:44px;font-size:13px;color:#C53030;border-color:#FEB2B2;${isDone ? "" : "flex:0 0 112px;width:auto"}" onclick="poDelStore('${c}')">${isDone ? "매장 입력 삭제" : "입력 삭제"}</button></div>`;
-    return `<div class="po-card" style="padding:0;overflow:hidden;margin-bottom:12px;${chg ? "border-color:#F6AD55" : ""}"><div style="display:flex;align-items:center;gap:6px;padding:12px 14px;background:${chg ? "#FFFAF0" : "#F7FAFC"};border-bottom:1px solid #EDF2F7"><span style="flex:1;font-size:14px;font-weight:800">${escapeHtml(d.storeName)}</span>${badge}</div>${sub}${lines.map(rowH).join("")}${btns}</div>`;
+    return `<div class="po-card" style="padding:0;overflow:hidden;margin-bottom:12px;${chg ? "border-color:#F6AD55" : ""}"><div style="display:flex;align-items:center;gap:6px;padding:12px 14px;background:${chg ? "#FFFAF0" : "#F7FAFC"};border-bottom:1px solid #EDF2F7"><span style="flex:1;font-size:14px;font-weight:800">${escapeHtml(d.storeName)}</span>${badge}${badgeOwner}</div>${sub}${lines.map(rowH).join("")}${btns}</div>`;
   }).join("") : `<div class="rv-note">${kw ? "검색 결과가 없습니다." : tab === "draft" ? "임시저장 중인 매장이 없습니다." : "내역이 없습니다."}</div>`;
   if (list.length && locked) el.innerHTML += `<div style="background:#EDF2F7;border-radius:12px;padding:12px 14px;font-size:12px;color:#4A5568">접수 마감 — 잠김</div>`;
 }
@@ -25328,6 +25329,91 @@ async function poTeamSave() {
     poPaint(); alert(adm ? "관리자만 접수하도록 저장했습니다." : teams ? "대상 팀을 저장했습니다: " + teams.join(" · ") : "전체 팀 접수로 저장했습니다.");
   } catch (e) { alert("저장 실패: " + (e.message || e)); }
 }
+
+// ══════════════════════════════════════════════════════
+// 점주 선출고 접수 관리 (ADMIN)
+//  - 점주는 별도 페이지(OWNER_URL)에서 E코드 + 사업자번호 뒷 5자리로 확인 후 접수하며, 접수 내용은 같은 preorders 문서(source:"owner")에 저장됩니다.
+//  - settings/preorderRound.ownerOpen : 점주 접수 허용 스위치 (새 회차는 기본 OFF)
+//  - 사업자번호는 서버 함수가 뒷 5자리 해시로만 저장(store_secrets). 앱·DB 어디에도 평문을 저장하지 않습니다.
+// ══════════════════════════════════════════════════════
+const OWNER_URL = "https://new-platform-checklist.web.app/";
+const OWNER_API = "https://new-platform-checklist.web.app/api/";
+async function poOwnerCall(name, body) {
+  const u = auth.currentUser; if (!u) throw new Error("로그인이 필요합니다.");
+  const tok = await u.getIdToken();
+  let r, j;
+  try { r = await fetch(OWNER_API + name, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + tok }, body: JSON.stringify(body) }); j = await r.json(); }
+  catch (e) { throw new Error("서버에 연결할 수 없습니다. 함수 배포 상태를 확인해 주시기 바랍니다."); }
+  if (!r.ok || !j.ok) throw new Error((j && j.error) || "처리 중 오류가 발생했습니다.");
+  return j;
+}
+async function poOwnerLoadMeta() {
+  try { const s = await getDoc(doc(db, "settings", "ownerSecretsMeta")); PO.ownerMeta = s.exists() ? s.data() : { count: 0 }; } catch (e) { PO.ownerMeta = null; }
+  PO.ownerMetaLoaded = true; poOwnerPaint();
+}
+function poOwnerPaint() {
+  const el = document.getElementById("poOwnerBox"); if (!el) return;
+  if (!PO.ownerMetaLoaded) { PO.ownerMetaLoaded = true; poOwnerLoadMeta(); }
+  const r = PO.round, on = !!(r && r.ownerOpen === true), m = PO.ownerMeta;
+  const ownerDocs = PO.docs.filter(d => d.source === "owner" && d.sub && Object.keys(d.sub).length).length;
+  el.innerHTML = `<div class="po-card" style="margin-top:16px">
+    <div style="display:flex;align-items:center;gap:8px"><span style="flex:1;font-size:15px;font-weight:800">점주 접수</span><span style="font-size:12px;font-weight:700;color:${on ? "#285E61" : "#5A6678"}">${on ? "허용 중" : "허용 안 함"}</span></div>
+    <div class="rv-note" style="margin:6px 0 10px;line-height:1.6">점주가 별도 페이지에서 직접 접수합니다. 접수 대상 팀 설정이 그대로 적용되며, 새 회차는 기본적으로 점주 접수가 허용되지 않습니다.${r ? ` 현재 회차 점주 접수 ${ownerDocs}개 매장.` : ""}</div>
+    ${r ? `<button class="po-btn ${on ? "r" : "b"}" style="height:48px" onclick="poOwnerToggle()">${on ? "점주 접수 중지" : "점주 접수 허용"}</button>` : `<div class="rv-note">새 접수를 시작한 뒤 설정할 수 있습니다.</div>`}
+    <div class="po-lbl" style="margin-top:14px">점주 접수 페이지 주소</div>
+    <div style="display:flex;gap:8px;align-items:center"><div style="flex:1;min-width:0;font-size:12px;color:#2D3748;word-break:break-all;background:#F7FAFC;border-radius:10px;padding:10px 12px">${escapeHtml(OWNER_URL)}</div><button class="po-btn o" style="width:auto;padding:0 16px;height:44px;font-size:13px" onclick="poOwnerCopy()">복사</button></div>
+    <div class="po-lbl" style="margin-top:14px">사업자번호 등록</div>
+    <div class="rv-note" style="margin:0 0 8px;line-height:1.6">매장코드와 사업자번호 열이 있는 엑셀(예: STORE INFO)을 올립니다. 뒷 5자리가 해시로만 저장되며 화면과 DB에는 표시되지 않습니다. ${m && m.count ? `현재 등록 ${m.count.toLocaleString("ko-KR")}개 매장${m.updatedAt ? " · " + poHmd(m.updatedAt) : ""}` : "아직 등록된 매장이 없습니다."}</div>
+    <label class="po-btn o" style="display:flex;align-items:center;justify-content:center;height:44px;font-size:13px;cursor:pointer">사업자번호 엑셀 선택<input type="file" accept=".xlsx,.xls" style="display:none" onchange="poOwnerBizFile(this)"></label>
+    <div class="po-lbl" style="margin-top:14px">로그인 제한 해제</div>
+    <div style="display:flex;gap:8px"><input id="poOwnerUnlockCode" class="po-in" placeholder="매장코드 (예: E01234)" maxlength="6" style="flex:1;height:44px" autocapitalize="characters"><button class="po-btn o" style="width:auto;padding:0 16px;height:44px;font-size:13px" onclick="poOwnerUnlock()">해제</button></div>
+    <div class="rv-note" style="margin-top:6px">사업자번호를 5회 연속 잘못 입력하면 30분간 제한됩니다.</div></div>`;
+}
+async function poOwnerToggle() {
+  if (!PO.round) return;
+  const next = !(PO.round.ownerOpen === true);
+  if (!confirm(next ? "점주 접수를 허용할까요? 대상 팀 매장의 점주가 접수 페이지에서 입력할 수 있게 됩니다." : "점주 접수를 중지할까요? 이미 접수된 내용은 그대로 유지됩니다.")) return;
+  try {
+    await updateDoc(doc(db, "settings", "preorderRound"), { ownerOpen: next });
+    PO.round.ownerOpen = next; await poRoundSync({ ownerOpen: next }); poOwnerPaint();
+  } catch (e) { alert("저장 실패: " + (e.message || e)); }
+}
+function poOwnerCopy() {
+  const done = () => alert("주소를 복사했습니다.");
+  try { navigator.clipboard.writeText(OWNER_URL).then(done, () => prompt("주소를 복사해 주세요.", OWNER_URL)); } catch (e) { prompt("주소를 복사해 주세요.", OWNER_URL); }
+}
+async function poOwnerBizFile(inp) {
+  const f = inp.files && inp.files[0]; inp.value = ""; if (!f) return;
+  try {
+    await loadXLSX();
+    const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
+    let rows = null;
+    for (const n of wb.SheetNames) {
+      const a = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: "" });
+      const h = (a[0] || []).map(x => String(x).trim());
+      const ic = h.findIndex(x => /^(store\s*code|매장코드|점포코드|E점포코드)$/i.test(x)), ib = h.findIndex(x => /사업자/.test(x));
+      if (ic >= 0 && ib >= 0) {
+        rows = a.slice(1).map(r => { let b = String(r[ib] == null ? "" : r[ib]).replace(/\D/g, ""); if (b.length === 9) b = "0" + b; return { code: String(r[ic] || "").trim(), biz: b }; }).filter(r => r.code && r.biz);
+        break;
+      }
+    }
+    if (!rows) throw new Error("헤더에서 '매장코드(store code)'와 '사업자번호' 열을 찾을 수 없습니다.");
+    if (!confirm(`${rows.length}개 매장의 사업자번호를 등록합니다.\n뒷 5자리가 해시로만 저장되며 화면에는 표시되지 않습니다.\n계속하시겠습니까?`)) return;
+    let saved = 0, invalid = [], unknown = [], total = 0;
+    for (let i = 0; i < rows.length; i += 500) {
+      const j = await poOwnerCall("adminSetBizNos", { rows: rows.slice(i, i + 500) });
+      saved += j.saved; invalid = invalid.concat(j.invalid); unknown = unknown.concat(j.unknown); total = j.total;
+    }
+    PO.ownerMeta = { count: total, updatedAt: Date.now() }; poOwnerPaint();
+    alert(`등록 완료: ${saved}개 매장` + (invalid.length ? `\n형식 오류 ${invalid.length}건 (사업자번호 10자리 아님): ${invalid.slice(0, 10).join(", ")}${invalid.length > 10 ? " 외" : ""}` : "") + (unknown.length ? `\n매장 정보에 없는 코드 ${unknown.length}건: ${unknown.slice(0, 10).join(", ")}${unknown.length > 10 ? " 외" : ""}` : ""));
+  } catch (e) { alert("등록 실패: " + (e.message || e)); }
+}
+async function poOwnerUnlock() {
+  const el = document.getElementById("poOwnerUnlockCode"), code = String(el && el.value || "").trim().toUpperCase();
+  if (!/^E\d{5}$/.test(code)) { alert("매장코드를 정확히 입력해 주시기 바랍니다. (예: E01234)"); return; }
+  try { await poOwnerCall("adminOwnerUnlock", { code }); if (el) el.value = ""; alert(code + " 로그인 제한을 해제했습니다."); }
+  catch (e) { alert("해제 실패: " + (e.message || e)); }
+}
 function poPaintAdmin(b) {
   const r = PO.round, st = poStats(), open = poOpen(), ckfOn = poCkfOn();
   const ckSet = poCkfCodes(); let ckfRows = 0; PO.docs.forEach(d => poSubLines(d).forEach(l => { if (ckSet.has(String(l.code))) ckfRows++; }));
@@ -25357,7 +25443,8 @@ function poPaintAdmin(b) {
     <div class="po-lbl" style="margin-top:12px">품목별 합계 (상위 10)</div>
     <div class="po-list">${top.length ? top.map(o => `<div class="po-row"><span style="flex:1;font-weight:700">${escapeHtml(o.name)}</span><b>${o.q.toLocaleString()}</b><span style="font-size:11px;color:#5A6678;margin-left:4px;min-width:28px">${escapeHtml(o.unit || "")}</span></div>`).join("") : `<div class="po-row" style="color:#A0AEC0">접수 내역 없음</div>`}</div>
     <div class="po-lbl" style="margin-top:16px">품목 관리</div>
-    <button class="po-btn o" onclick="go('preorderItems')">선출고 품목 관리 · ${PO.items ? PO.items.length : 0}개 (불가 ${PO.items ? PO.items.filter(i => i.blocked).length : 0})</button>` + poTeamCard();
+    <button class="po-btn o" onclick="go('preorderItems')">선출고 품목 관리 · ${PO.items ? PO.items.length : 0}개 (불가 ${PO.items ? PO.items.filter(i => i.blocked).length : 0})</button>` + poTeamCard() + `<div id="poOwnerBox"></div>`;
+  poOwnerPaint();
 }
 // ── 회차 기록 (preorderRounds/{roundId}) — 접수 이력(누적)·통계용. 실패해도 접수 업무는 계속 진행.
 function poDateKey(d) { return String(d || "").replace(/\./g, ""); }
@@ -25460,7 +25547,7 @@ function poiPaint() {
   let prev = "";
   if (PO.up) {
     const u = PO.up;
-    prev = `<div style="background:#FFFAF0;border:1.5px solid #F6AD55;border-radius:12px;padding:10px 14px;font-size:12px;color:#7B341E;line-height:1.5;margin-bottom:8px"><b>업로드 미리보기</b> · 신규 ${u.add.length}개 · 변경 ${u.chg.length}개 · 삭제 ${u.del.length}개<br>선출고 불가 → 가능 ${u.toOk.length}개 · 가능 → 불가 ${u.toBlk.length}개
+    prev = `<div style="background:#FFFAF0;border:1.5px solid #F6AD55;border-radius:12px;padding:10px 14px;font-size:12px;color:#7B341E;line-height:1.5;margin-bottom:8px"><b>업로드 미리보기</b> · 신규 ${u.add.length}개 · 변경 ${u.chg.length}개 · 삭제 ${u.del.length}개 · 단가 미등록(선출고 가능) ${u.items.filter(i => !i.blocked && i.price == null).length}개<br>선출고 불가 → 가능 ${u.toOk.length}개 · 가능 → 불가 ${u.toBlk.length}개
       ${u.toOk.length || u.toBlk.length ? `<br><span style="font-size:11px">${escapeHtml(u.toOk.concat(u.toBlk).slice(0, 8).map(i => i.name).join(", "))}${u.toOk.length + u.toBlk.length > 8 ? " …" : ""}</span>` : ""}</div>
       <div style="display:flex;gap:8px;margin-bottom:12px"><button class="po-btn" onclick="poiApply()">적용하기</button><button class="po-btn o" style="flex:0 0 96px" onclick="poiCancel()">취소</button></div>`;
   }
@@ -25485,7 +25572,7 @@ function poiPaintList() {
   const el = document.getElementById("poiList"); if (!el) return;
   const v = poiVisible(), more = v.length > 100;
   el.innerHTML = `<div class="po-list">${v.slice(0, 100).map(({ it, idx }) => `<div style="display:flex;align-items:center;min-height:56px;padding:0 14px;border-bottom:1px solid #EDF2F7;${it.blocked ? "background:#FFF5F5" : ""}">
-    <span style="flex:1;display:flex;flex-direction:column;min-width:0"><span style="font-size:14px;font-weight:700">${escapeHtml(it.name)}</span><span style="font-size:11px;color:#5A6678">${escapeHtml(String(it.code))} · ${escapeHtml(it.unit || "")} · ${escapeHtml(it.cat || "")}${it.note ? " · " + escapeHtml(it.note) : ""}</span></span>
+    <span style="flex:1;display:flex;flex-direction:column;min-width:0"><span style="font-size:14px;font-weight:700">${escapeHtml(it.name)}</span><span style="font-size:11px;color:#5A6678">${escapeHtml(String(it.code))} · ${escapeHtml(it.unit || "")} · ${escapeHtml(it.cat || "")}${it.price != null ? " · 공급가 " + Number(it.price).toLocaleString("ko-KR") + "원" : ""}${it.note ? " · " + escapeHtml(it.note) : ""}</span></span>
     <span style="font-size:12px;font-weight:700;margin-right:10px;color:${it.blocked ? "#C53030" : "#285E61"}">${it.blocked ? "불가" : "가능"}</span>
     <button aria-label="선출고 가능 전환" onclick="poiToggle(${idx})" style="width:46px;height:26px;border-radius:13px;border:0;padding:0;background:${it.blocked ? "#CBD5E0" : "#D69E0E"};position:relative;cursor:pointer;flex:none"><span style="position:absolute;top:3px;left:${it.blocked ? 3 : 23}px;width:20px;height:20px;border-radius:50%;background:#fff"></span></button></div>`).join("") || `<div class="po-row" style="color:#A0AEC0">해당 품목이 없습니다</div>`}</div>${more ? `<div class="rv-note" style="margin-top:6px">상위 100개만 표시됩니다. 검색으로 좁혀 주세요.</div>` : ""}`;
 }
@@ -25503,7 +25590,7 @@ function poParseItems(wb) {
   const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" });
   const h = (rows[0] || []).map(x => String(x).trim());
   const iName = h.indexOf("품명"), iCode = h.indexOf("품목코드"), iUnit = h.indexOf("구매단위");
-  const i2 = h.indexOf("구분2"), i3 = h.indexOf("구분3"), i1 = h.indexOf("구분1");
+  const i2 = h.indexOf("구분2"), i3 = h.indexOf("구분3"), i1 = h.indexOf("구분1"), iPrice = h.indexOf("단가");
   if (iName < 0 || iCode < 0) throw new Error("헤더에서 '품목코드', '품명' 열을 찾을 수 없습니다.");
   const out = [], seen = new Set();
   rows.slice(1).forEach(r => {
@@ -25512,7 +25599,8 @@ function poParseItems(wb) {
     seen.add(code);
     const g3 = String(i3 >= 0 ? r[i3] : "").trim(), g1 = String(i1 >= 0 ? r[i1] : "").trim();
     const marks = [g1, g3].filter(Boolean).join(" ");
-    out.push({ code, name, unit: String(iUnit >= 0 ? r[iUnit] : "").trim(), cat: String(i2 >= 0 ? r[i2] : "").trim(),
+    const pv = iPrice >= 0 ? String(r[iPrice]).replace(/[^\d.]/g, "") : "", price = pv !== "" && isFinite(Number(pv)) ? Number(pv) : null;   // 공급가(부가세 별도), 없으면 null
+    out.push({ code, name, unit: String(iUnit >= 0 ? r[iUnit] : "").trim(), cat: String(i2 >= 0 ? r[i2] : "").trim(), price,
       blocked: marks.includes("선출고 불가") || marks.includes("선출고불가"), note: g3.includes("선출고") ? "" : g3, ckf: g1.toUpperCase() === "CKF" });
   });
   if (!out.length) throw new Error("읽을 수 있는 품목이 없습니다.");
@@ -25528,7 +25616,7 @@ async function poiFile(inp) {
     next.forEach(n => {
       const o = old.get(n.code);
       if (!o) { add.push(n); return; }
-      if (o.name !== n.name || o.unit !== n.unit || (o.cat || "") !== n.cat || !!o.ckf !== !!n.ckf || !!o.blocked !== n.blocked || (o.note || "") !== n.note) chg.push(n);
+      if (o.name !== n.name || o.unit !== n.unit || (o.cat || "") !== n.cat || !!o.ckf !== !!n.ckf || !!o.blocked !== n.blocked || (o.note || "") !== n.note || (o.price ?? null) !== (n.price ?? null)) chg.push(n);
       if (o.blocked && !n.blocked) toOk.push(n);
       if (!o.blocked && n.blocked) toBlk.push(n);
       old.delete(n.code);
@@ -25549,7 +25637,7 @@ async function poiApply() {
 
 Object.assign(window, {
   rvDownloadQueryXlsx,
-  poTeamAll, poTeamPick, poTeamSave, poTeamAdminOnly,
+  poTeamAll, poTeamPick, poTeamSave, poTeamAdminOnly, poOwnerToggle, poOwnerCopy, poOwnerBizFile, poOwnerUnlock,
   hubToggleGrp,
   openPreorder, poHistMonth, poHistPick, poHistDownload, poMineTeam, poMineKwInput, poMineSet, togglePreorderEnabled, poSubmit, poEditLine, poEditCancel, poEditSave, poCkfClose, poCkfReopen, poSetTab, poStoreChange, poStoreSearch, poStoreClear, poMemoSave, poKwInput, poPickItem, poQtyStep, poQtyInput, poAdd, poDelLine, poDelStore, poEditStore, poStart, poClose, poReopen, poDownload, poiKw, poiFilter, poiToggle, poiFile, poiCancel, poiApply,
   openReview, rvAccToggle, rvToggleCat, rvCatClear, rvQInput, rvQMore, rvQOpen, rvDictDownload, rvDictUpload, rvDictApply, rvDictCancel, rvDictRestore, rvDownloadStoresXlsx,  rvToggleStar, rvStarPreset, toggleBaeminEnabled, rvWipeAll, rvRebuildStats, rvPickType, rvPickVal, rvSetTab, rvKwInput, rvSetYm, rvSetSort, rvOpenStore, rvSetTeam, rvSetTYm, rvSetTSort, rvSetView, rvSetYmStore, rvSetFStatus, rvSetFYm, rvSetFSort, rvOpenDetail, rvUploadRaw, rvUploadPhotos,
