@@ -5368,6 +5368,7 @@ async function renderPhotoSetting(root) {
     </div>
     ${submitLockRowHtml("jalapeno")}
     <div style="font-size:12px;color:#718096;margin:6px 0">OFF 시 허브 화면의 할라피뇨싸이버거 체크리스트 카드가 비활성 처리됩니다. 기존 점검 데이터/이력은 그대로 보존됩니다.</div>
+  `;
   const lsmCategoryHtml = `
     <div style="display:flex;align-items:center;justify-content:space-between;padding:12px 0;border-bottom:1px solid var(--border)">
       <span style="font-size:14px">내점/포장 LSM 체크리스트 사용</span>
@@ -17299,6 +17300,7 @@ function toggleJalapenoEnabled() {
   const thumb = document.getElementById("toggle_thumb_jalapenoEnabled");
   if (wrap)  wrap.style.background = _jalapenoEnabled ? "#2F855A" : "#CBD5E0";
   if (thumb) thumb.style.left      = _jalapenoEnabled ? "23px" : "3px";
+}
 function toggleLsmEnabled() {
   _lsmEnabled = !_lsmEnabled;
   const wrap  = document.getElementById("toggle_wrap_lsmEnabled");
