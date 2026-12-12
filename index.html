@@ -14987,12 +14987,12 @@ async function submitFormJalapeno() {
 
 // ── 내점/포장 LSM 체크리스트 문항 구성 (작업지시서 기준) ──
 // Q1: Y/N (Y면 통과, N이면 재점검). 사진은 문항별로 각각 있고 "그 문항 자신의
-// 답이 Y일 때만" 필수(2~3장)이며, 화면상 위치는 폼 하단에 문항별 카드로 모아서 표시.
+// 답이 Y일 때만" 필수(1~3장)이며, 화면상 위치는 폼 하단에 문항별 카드로 모아서 표시.
 const LSM_FORM = {
   questions: [
-    { key:"q1", label:"가이드에 맞춰 LSM 통합포스터 / LSM 1주차 포스터를 부착하였는가?", hint:"(통합 포스터, 1주차 포스터 각각, 사진 총 2장 첨부 필수)", type:"yn", photoLabel:"Q1 사진 — LSM 통합 포스터 / 1주차 포스터" },
+    { key:"q1", label:"가이드에 맞춰 LSM 통합포스터 / LSM 1주차 포스터를 부착하였는가?", hint:"(통합 포스터, 1주차 포스터 사진 1장 이상 첨부 필수)", type:"yn", photoLabel:"Q1 사진 — LSM 통합 포스터 / 1주차 포스터" },
   ],
-  minPhotos: 2,
+  minPhotos: 1,
   maxPhotos: 3,
   memoMaxLen: 100,
 };
