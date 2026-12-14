@@ -23284,8 +23284,8 @@ async function downloadExcelLsm() {
 
   const wb = XLSX.utils.book_new();
   const ws = XLSX.utils.aoa_to_sheet(rows);
-  XLSX.utils.book_append_sheet(wb, ws, "내점/포장 LSM체크리스트");
-  XLSX.writeFile(wb, `내점/포장 LSM체크리스트_${new Date().toISOString().slice(0,10)}.xlsx`);
+  XLSX.utils.book_append_sheet(wb, ws, "내점포장 LSM체크리스트"); // 시트명·파일명에는 "/" 사용 불가
+  XLSX.writeFile(wb, `내점포장_LSM체크리스트_${new Date().toISOString().slice(0,10)}.xlsx`);
 }
 
 async function renderRecordsJjkdp(root) {
