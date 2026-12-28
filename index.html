@@ -15444,16 +15444,15 @@ async function submitFormLsm() {
 
 
 // ── 무한도전 제휴 프로모션 체크리스트 문항 구성 (작업지시서 기준) ──
-// Q1~Q3: Y/N (모두 Y면 통과, N이 하나라도 있으면 재점검). 사진은 문항별로 각각 있고 "그 문항 자신의
+// Q1~Q2: Y/N (모두 Y면 통과, N이 하나라도 있으면 재점검). 사진은 문항별로 각각 있고 "그 문항 자신의
 // 답이 Y일 때만" 필수(1~3장)이며, 화면상 위치는 폼 하단에 문항별 카드로 모아서 표시.
 // 새 점검 답변 초기값
-function MDJ_BLANK() { return { q1:null, q2:null, q3:null, photos:{q1:[],q2:[],q3:[]}, memoQ1:"", memoQ2:"", memoQ3:"", memo:"" }; }
+function MDJ_BLANK() { return { q1:null, q2:null, photos:{q1:[],q2:[]}, memoQ1:"", memoQ2:"", memo:"" }; }
 
 const MDJ_FORM = {
   questions: [
     { key:"q1", label:"외부 홍보물은 가이드에 맞춰 정위치 되어 있는가?", hint:"(매장전면사진첨부)", type:"yn", photoLabel:"Q1 사진 — 외부홍보물(매장 전면)" },
     { key:"q2", label:"키오스크 속지/ 와블러는 정위치에 부착되어 있는가?", hint:"", type:"yn", photoLabel:"Q2 사진 — 내부홍보물(키오스크 속지 / 와블러)" },
-    { key:"q3", label:"영양성분/알레르기 표지는 최신화 되어 있는가?", hint:"(일자가 보이도록 사진 첨부)", type:"yn", photoLabel:"Q3 사진 — 영양성분/알레르기" },
   ],
   minPhotos: 1,
   maxPhotos: 3,
@@ -15484,13 +15483,13 @@ function mdjTeamStores(activeStores, name) {
 }
 
 // 무한도전 제휴 프로모션 체크리스트 건의 상태 계산: "none"|"needs"|"pending"|"done"
-// Q1~Q3이 모두 Y면 정상. N이 하나라도 있으면 역할 무관 재점검. (AC 점검 정상 건은 TL 승인대기, TL·GL·ADMIN 점검 정상 건은 완료)
+// Q1~Q2가 모두 Y면 정상. N이 하나라도 있으면 역할 무관 재점검. (AC 점검 정상 건은 TL 승인대기, TL·GL·ADMIN 점검 정상 건은 완료)
 function mdjStatus(rec) {
   if (!rec) return "none";
   if (rec.tlRejected) return "needs";
   const a = rec.mdjAnswers;
   if (!a) return "none";
-  const ans = [a.q1, a.q2, a.q3];
+  const ans = [a.q1, a.q2];
   if (ans.some(v => v == null)) return "none";
   if (ans.some(v => v !== "Y")) return "needs";
   if (rec.role === "sv") return rec.tlApproved === true ? "done" : "pending";
@@ -15798,16 +15797,16 @@ async function submitFormMdj() {
 
   try {
     const trimMemo = v => (v || "").slice(0, MDJ_FORM.memoMaxLen);
-    const allNormal = a.q1 === "Y" && a.q2 === "Y" && a.q3 === "Y";
+    const allNormal = a.q1 === "Y" && a.q2 === "Y";
     const payload = {
       storeCode: S.storeCode, storeName: S.storeName, storeTeam: S.storeTeam,
       writerName: S.writerName, role: S.role,
       inspType: "최초", // 최초/보완 구분 없음 (작업지시서 기준)
       visitDate: S.visitDate,
       mdjAnswers: {
-        q1: a.q1, q2: a.q2, q3: a.q3,
+        q1: a.q1, q2: a.q2,
         photos: a.photos,
-        memoQ1: trimMemo(a.memoQ1), memoQ2: trimMemo(a.memoQ2), memoQ3: trimMemo(a.memoQ3),
+        memoQ1: trimMemo(a.memoQ1), memoQ2: trimMemo(a.memoQ2),
         memo: trimMemo(a.memo),
       },
       needsFollowup: !allNormal,
@@ -24725,7 +24724,7 @@ async function downloadExcelMdj() {
     if (!ex || t > exT) latestByStore.set(key, r);
   });
 
-  const rows = [["매장코드","매장명","팀","상태","Q1 외부홍보물","Q2 내부홍보물","Q3 영양성분/알레르기","작성자","역할","점검일시","메모"]];
+  const rows = [["매장코드","매장명","팀","상태","Q1 외부홍보물","Q2 내부홍보물","작성자","역할","점검일시","메모"]];
   const statusLabel = { done:"완료", pending:"승인대기", needs:"재점검필요", none:"미점검" };
   scopeStores.forEach(s => {
     const rec = latestByStore.get(s.code);
@@ -24735,7 +24734,7 @@ async function downloadExcelMdj() {
     rows.push([
       s.code, s.name, s.team||"",
       statusLabel[mdjStatus(rec)],
-      a.q1||"", a.q2||"", a.q3||"",
+      a.q1||"", a.q2||"",
       rec?.writerName || "",
       roleLabel[rec?.role] || rec?.role || "",
       dt ? dt.toLocaleString("ko-KR") : "",
